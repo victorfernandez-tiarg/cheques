@@ -287,3 +287,110 @@ export async function updateChequeManualStatusAction(formData: FormData) {
   revalidatePath(`/cheques/${chequeId}`);
   revalidatePath("/");
 }
+
+type ChequeTraceEventType =
+  | "REJECTION"
+  | "COVERAGE_CHEQUE"
+  | "COVERAGE_TRANSFER"
+  | "COVERAGE_CASH"
+  | "WRITE_OFF"
+  | "ADJUSTMENT";
+
+const chequeTraceEventLabels: Record<ChequeTraceEventType, string> = {
+  REJECTION: "Rechazo registrado",
+  COVERAGE_CHEQUE: "Cobertura con otro cheque",
+  COVERAGE_TRANSFER: "Cobertura con transferencia",
+  COVERAGE_CASH: "Cobertura en efectivo",
+  WRITE_OFF: "Quita / condonacion",
+  ADJUSTMENT: "Ajuste manual",
+};
+
+export async function registerChequeTraceEventAction(formData: FormData) {
+  if (!hasDatabaseUrl()) {
+    throw new Error("Configura DATABASE_URL antes de registrar trazabilidad");
+  }
+
+  const chequeId = String(formData.get("chequeId") ?? "").trim();
+  const eventTypeRaw = String(formData.get("eventType") ?? "").trim();
+  const amountRaw = String(formData.get("amount") ?? "").trim();
+  const occurredAtRaw = String(formData.get("occurredAt") ?? "").trim();
+  const reference = String(formData.get("reference") ?? "").trim();
+  const relatedCheque = String(formData.get("relatedCheque") ?? "").trim();
+  const notes = String(formData.get("notes") ?? "").trim();
+
+  if (!chequeId) {
+    throw new Error("Falta el cheque a actualizar");
+  }
+
+  const allowedEventTypes = new Set<ChequeTraceEventType>([
+    "REJECTION",
+    "COVERAGE_CHEQUE",
+    "COVERAGE_TRANSFER",
+    "COVERAGE_CASH",
+    "WRITE_OFF",
+    "ADJUSTMENT",
+  ]);
+
+  if (!allowedEventTypes.has(eventTypeRaw as ChequeTraceEventType)) {
+    throw new Error("Tipo de evento no permitido");
+  }
+
+  const eventType = eventTypeRaw as ChequeTraceEventType;
+  const amount = parsePositiveAmount(amountRaw);
+
+  const observedAt = occurredAtRaw ? new Date(`${occurredAtRaw}T12:00:00`) : new Date();
+  if (Number.isNaN(observedAt.getTime())) {
+    throw new Error("Fecha del evento invalida");
+  }
+
+  const cheque = await prisma.cheque.findUnique({
+    where: { id: chequeId },
+    select: { id: true, status: true },
+  });
+
+  if (!cheque) {
+    throw new Error("Cheque no encontrado");
+  }
+
+  const nextStatus = eventType === "REJECTION" ? ChequeStatus.REJECTED : cheque.status;
+  if (nextStatus !== cheque.status) {
+    await prisma.cheque.update({
+      where: { id: chequeId },
+      data: { status: nextStatus },
+    });
+  }
+
+  await prisma.chequeStatusHistory.create({
+    data: {
+      chequeId,
+      fromStatus: cheque.status,
+      toStatus: nextStatus,
+      source: ImportSource.MANUAL,
+      observedAt,
+      note: chequeTraceEventLabels[eventType],
+      details: {
+        traceEvent: true,
+        eventType,
+        amount: amount.toFixed(2),
+        reference: reference || null,
+        relatedCheque: relatedCheque || null,
+        notes: notes || null,
+      },
+    },
+  });
+
+  revalidatePath(`/cheques/${chequeId}`);
+  revalidatePath("/cheques");
+  revalidatePath("/");
+}
+
+function parsePositiveAmount(rawValue: string) {
+  const normalized = rawValue.replace(/\s/g, "").replace(/\./g, "").replace(/,/g, ".").replace(/[^0-9.-]/g, "");
+  const parsed = Number(normalized);
+
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error("Ingresa un importe valido mayor a cero");
+  }
+
+  return parsed;
+}

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
-import { createDiscountAction, updateChequeContextAction } from "@/app/actions";
+import { createDiscountAction, registerChequeTraceEventAction, updateChequeContextAction } from "@/app/actions";
 import { DatabaseEmptyState } from "@/frontend/components/database-empty-state";
 import { StatusPill } from "@/frontend/components/status-pill";
 import { getDatabaseSetupMessage, hasDatabaseUrl, isDatabaseSetupError } from "@/backend/state/database-state";
@@ -74,6 +74,25 @@ export default async function ChequeDetailPage({ params }: { params: Promise<{ i
     notFound();
   }
 
+  const traceEvents = cheque.chequeStatusHistory.map(mapTraceEvent).filter((event): event is TraceEvent => event !== null);
+  const statusHistoryEntries = cheque.chequeStatusHistory.filter((entry) => !isTraceEventEntry(entry.details));
+
+  const rejectedFromEvents = traceEvents
+    .filter((event) => event.eventType === "REJECTION")
+    .reduce((sum, event) => sum + event.amount, 0);
+  const coveredTotal = traceEvents
+    .filter((event) => coverageEventTypes.has(event.eventType))
+    .reduce((sum, event) => sum + event.amount, 0);
+
+  const rejectedTotal =
+    rejectedFromEvents > 0
+      ? rejectedFromEvents
+      : cheque.status === "REJECTED"
+        ? Number(cheque.amount ?? 0)
+        : 0;
+
+  const pendingTotal = Math.max(rejectedTotal - coveredTotal, 0);
+
   return (
     <div className="space-y-6 pb-10">
       <div className="flex items-center gap-2 text-sm text-[var(--muted)]">
@@ -127,7 +146,7 @@ export default async function ChequeDetailPage({ params }: { params: Promise<{ i
           <div className="card p-6">
             <p className="eyebrow">Historial automatico</p>
             <div className="mt-5 space-y-3">
-              {cheque.chequeStatusHistory.map((entry) => (
+              {statusHistoryEntries.map((entry) => (
                 <div key={entry.id} className="rounded-2xl border border-black/5 bg-white/65 p-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <StatusPill status={entry.toStatus} />
@@ -151,7 +170,7 @@ export default async function ChequeDetailPage({ params }: { params: Promise<{ i
                   )}
                 </div>
               ))}
-              {cheque.chequeStatusHistory.length === 0 ? <p className="text-sm text-[var(--muted)]">Todavia no hay historial registrado.</p> : null}
+              {statusHistoryEntries.length === 0 ? <p className="text-sm text-[var(--muted)]">Todavia no hay historial registrado.</p> : null}
             </div>
           </div>
         </div>
@@ -206,6 +225,74 @@ export default async function ChequeDetailPage({ params }: { params: Promise<{ i
                 Guardar contexto
               </button>
             </form>
+          </div>
+
+          <div className="card p-6">
+            <p className="eyebrow">Rechazos y coberturas</p>
+            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+              <Info label="Total rechazado" value={formatCurrency(rejectedTotal)} />
+              <Info label="Total cubierto" value={formatCurrency(coveredTotal)} />
+              <Info label="Saldo pendiente" value={formatCurrency(pendingTotal)} highlight />
+            </div>
+
+            <form action={registerChequeTraceEventAction} className="mt-5 space-y-4">
+              <input type="hidden" name="chequeId" value={cheque.id} />
+              <div>
+                <label className="mb-2 block text-sm font-medium">Tipo de evento</label>
+                <select className="select" name="eventType" defaultValue="REJECTION">
+                  {traceEventOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-2 block text-sm font-medium">Importe</label>
+                  <input className="field" name="amount" defaultValue={cheque.amount?.toString() ?? ""} required />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-medium">Fecha</label>
+                  <input className="field" name="occurredAt" type="date" />
+                </div>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-2 block text-sm font-medium">Referencia</label>
+                  <input className="field" name="reference" placeholder="Comprobante, ticket, operacion" />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm font-medium">Cheque que cubre (opcional)</label>
+                  <input className="field" name="relatedCheque" placeholder="Numero / eCheq ID" />
+                </div>
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-medium">Notas</label>
+                <textarea className="textarea" name="notes" placeholder="Detalle de la gestion y acuerdo con cliente/proveedor" />
+              </div>
+              <button className="button button-primary w-full" type="submit">
+                Registrar evento
+              </button>
+            </form>
+
+            <div className="mt-6 space-y-3">
+              {traceEvents.map((event) => (
+                <div key={event.id} className="rounded-2xl border border-black/5 bg-white/65 p-4 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <strong>{traceEventLabelMap[event.eventType]}</strong>
+                    <span>{formatCurrency(event.amount)}</span>
+                  </div>
+                  <p className="mt-2 text-[var(--muted)]">{formatDate(event.observedAt)}</p>
+                  {event.reference ? <p className="mt-2">Ref: {event.reference}</p> : null}
+                  {event.relatedCheque ? <p className="mt-1">Cubre con: {event.relatedCheque}</p> : null}
+                  {event.notes ? <p className="mt-2 text-[var(--muted)]">{event.notes}</p> : null}
+                </div>
+              ))}
+              {traceEvents.length === 0 ? (
+                <p className="text-sm text-[var(--muted)]">No hay eventos de rechazo/cobertura para este cheque.</p>
+              ) : null}
+            </div>
           </div>
 
           <div className="card p-6">
@@ -297,4 +384,78 @@ function Info({ label, value, highlight = false }: { label: string; value: strin
       <p className={highlight ? "mt-2 text-base font-semibold" : "mt-2 text-sm font-medium"}>{value}</p>
     </div>
   );
+}
+
+type TraceEventType = "REJECTION" | "COVERAGE_CHEQUE" | "COVERAGE_TRANSFER" | "COVERAGE_CASH" | "WRITE_OFF" | "ADJUSTMENT";
+
+type TraceEvent = {
+  id: string;
+  eventType: TraceEventType;
+  amount: number;
+  observedAt: Date;
+  reference: string | null;
+  relatedCheque: string | null;
+  notes: string | null;
+};
+
+const traceEventOptions: Array<{ value: TraceEventType; label: string }> = [
+  { value: "REJECTION", label: "Rechazo" },
+  { value: "COVERAGE_CHEQUE", label: "Cobertura con otro cheque" },
+  { value: "COVERAGE_TRANSFER", label: "Cobertura con transferencia" },
+  { value: "COVERAGE_CASH", label: "Cobertura en efectivo" },
+  { value: "WRITE_OFF", label: "Quita / condonacion" },
+  { value: "ADJUSTMENT", label: "Ajuste manual" },
+];
+
+const traceEventLabelMap: Record<TraceEventType, string> = {
+  REJECTION: "Rechazo",
+  COVERAGE_CHEQUE: "Cobertura con cheque",
+  COVERAGE_TRANSFER: "Cobertura por transferencia",
+  COVERAGE_CASH: "Cobertura en efectivo",
+  WRITE_OFF: "Quita / condonacion",
+  ADJUSTMENT: "Ajuste manual",
+};
+
+const coverageEventTypes = new Set<TraceEventType>(["COVERAGE_CHEQUE", "COVERAGE_TRANSFER", "COVERAGE_CASH", "WRITE_OFF"]);
+
+function mapTraceEvent(entry: { id: string; observedAt: Date; details: unknown }): TraceEvent | null {
+  if (!isTraceEventEntry(entry.details)) {
+    return null;
+  }
+
+  const details = entry.details as {
+    eventType?: TraceEventType;
+    amount?: string | number;
+    reference?: string | null;
+    relatedCheque?: string | null;
+    notes?: string | null;
+  };
+
+  if (!details.eventType || !(details.eventType in traceEventLabelMap)) {
+    return null;
+  }
+
+  const numericAmount = Number(details.amount ?? 0);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    return null;
+  }
+
+  return {
+    id: entry.id,
+    eventType: details.eventType,
+    amount: numericAmount,
+    observedAt: entry.observedAt,
+    reference: details.reference ?? null,
+    relatedCheque: details.relatedCheque ?? null,
+    notes: details.notes ?? null,
+  };
+}
+
+function isTraceEventEntry(details: unknown) {
+  if (!details || typeof details !== "object") {
+    return false;
+  }
+
+  const payload = details as { traceEvent?: unknown };
+  return payload.traceEvent === true;
 }
